@@ -1,0 +1,9 @@
+{
+  "app": "mvn -e -q compile exec:java",
+  "watch": {
+    "include": ["src/main/java/**"]
+  },
+  "context": {
+    "appJarPath": "../app/target/ha-web-app.jar"
+  }
+}
