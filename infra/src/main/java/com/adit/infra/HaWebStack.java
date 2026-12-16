@@ -13,6 +13,10 @@ import software.amazon.awscdk.services.autoscaling.HealthChecks;
 import software.amazon.awscdk.services.autoscaling.RequestCountScalingProps;
 import software.amazon.awscdk.services.autoscaling.RollingUpdateOptions;
 import software.amazon.awscdk.services.autoscaling.UpdatePolicy;
+import software.amazon.awscdk.services.ec2.BlockDevice;
+import software.amazon.awscdk.services.ec2.BlockDeviceVolume;
+import software.amazon.awscdk.services.ec2.EbsDeviceOptions;
+import software.amazon.awscdk.services.ec2.EbsDeviceVolumeType;
 import software.amazon.awscdk.services.ec2.InstanceClass;
 import software.amazon.awscdk.services.ec2.InstanceSize;
 import software.amazon.awscdk.services.ec2.InstanceType;
@@ -33,6 +37,10 @@ import software.amazon.awscdk.services.elasticloadbalancingv2.ApplicationLoadBal
 import software.amazon.awscdk.services.elasticloadbalancingv2.ApplicationProtocol;
 import software.amazon.awscdk.services.elasticloadbalancingv2.BaseApplicationListenerProps;
 import software.amazon.awscdk.services.elasticloadbalancingv2.HealthCheck;
+import software.amazon.awscdk.services.elasticloadbalancingv2.ListenerAction;
+import software.amazon.awscdk.services.elasticloadbalancingv2.ListenerCertificate;
+import software.amazon.awscdk.services.elasticloadbalancingv2.RedirectOptions;
+import software.amazon.awscdk.services.elasticloadbalancingv2.SslPolicy;
 import software.amazon.awscdk.services.elasticloadbalancingv2.ApplicationTargetGroup;
 import software.amazon.awscdk.services.iam.ManagedPolicy;
 import software.amazon.awscdk.services.iam.Role;
@@ -71,8 +79,14 @@ public class HaWebStack extends Stack {
         // 4. Security groups: ALB open on 80; EC2 open only to the ALB (rule is added by addTargets below).
         SecurityGroup albSg = SecurityGroup.Builder.create(this, "AlbSg")
                 .vpc(vpc).description("ALB: HTTP from internet").allowAllOutbound(true).build();
-        albSg.addIngressRule(Peer.anyIpv4(),
-                Port.tcp(80), "HTTP from internet");
+        albSg.addIngressRule(Peer.anyIpv4(), Port.tcp(80), "HTTP from internet");
+
+        // Optional HTTPS: cdk deploy -c certificateArn=arn:aws:acm:...  (an ACM certificate ARN is not a secret)
+        String certificateArn = (String) this.getNode().tryGetContext("certificateArn");
+        boolean https = certificateArn != null && !certificateArn.isBlank();
+        if (https) {
+            albSg.addIngressRule(Peer.anyIpv4(), Port.tcp(443), "HTTPS from internet");
+        }
 
         SecurityGroup appSg = SecurityGroup.Builder.create(this, "AppSg")
                 .vpc(vpc).description("EC2: app port from ALB only").allowAllOutbound(true).build();
@@ -114,6 +128,14 @@ public class HaWebStack extends Stack {
                 .securityGroup(appSg)
                 .userData(userData)
                 .requireImdsv2(true)
+                .blockDevices(List.of(BlockDevice.builder()
+                        .deviceName("/dev/xvda")
+                        .volume(BlockDeviceVolume.ebs(20, EbsDeviceOptions.builder()
+                                .volumeType(EbsDeviceVolumeType.GP3)
+                                .encrypted(true)
+                                .deleteOnTermination(true)
+                                .build()))
+                        .build()))
                 .build();
 
         // 7. ASG across both private subnets (both AZs). ELB health check replaces unhealthy instances.
@@ -143,10 +165,28 @@ public class HaWebStack extends Stack {
                 .dropInvalidHeaderFields(true)
                 .build();
 
-        ApplicationListener listener = alb.addListener("Http", BaseApplicationListenerProps.builder()
-                .port(80)
-                .open(false) // ingress already set on albSg
-                .build());
+        ApplicationListener listener;
+        if (https) {
+            // Port 80 only redirects to 443. Traffic to the app is TLS from client to ALB.
+            alb.addListener("Http", BaseApplicationListenerProps.builder()
+                    .port(80)
+                    .open(false)
+                    .defaultAction(ListenerAction.redirect(RedirectOptions.builder()
+                            .protocol("HTTPS").port("443").permanent(true).build()))
+                    .build());
+            listener = alb.addListener("Https", BaseApplicationListenerProps.builder()
+                    .port(443)
+                    .protocol(ApplicationProtocol.HTTPS)
+                    .certificates(List.of(ListenerCertificate.fromArn(certificateArn)))
+                    .sslPolicy(SslPolicy.RECOMMENDED_TLS)
+                    .open(false)
+                    .build());
+        } else {
+            listener = alb.addListener("Http", BaseApplicationListenerProps.builder()
+                    .port(80)
+                    .open(false) // ingress already set on albSg
+                    .build());
+        }
 
         ApplicationTargetGroup tg = listener.addTargets("AppTargets", AddApplicationTargetsProps.builder()
                 .port(APP_PORT)
@@ -172,7 +212,7 @@ public class HaWebStack extends Stack {
                 .build());
 
         CfnOutput.Builder.create(this, "AppUrl")
-                .value("http://" + alb.getLoadBalancerDnsName())
+                .value((https ? "https://" : "http://") + alb.getLoadBalancerDnsName())
                 .description("Open this URL. Refresh to see different instanceId / AZ.")
                 .build();
         CfnOutput.Builder.create(this, "TargetGroupArn").value(tg.getTargetGroupArn()).build();

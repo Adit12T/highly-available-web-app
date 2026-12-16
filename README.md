@@ -35,6 +35,8 @@ All code is Java: the application is Spring Boot 4, the infrastructure is AWS CD
 - The EC2 security group accepts port 8080 only from the ALB security group.
 - No SSH port and no key pair. Use SSM (Systems Manager) Session Manager for shell access.
 - IMDSv2 (Instance Metadata Service version 2) is required.
+- The EBS (Elastic Block Store) root volume is encrypted.
+- Optional HTTPS: TLS (Transport Layer Security) 1.2/1.3 policy on the ALB, and port 80 redirects to 443.
 - The stack contains no secrets or keys.
 
 ## Project structure
@@ -88,6 +90,18 @@ ha-web-app/
    ```
 
 6. Wait approximately 5 to 8 minutes. Copy the `AppUrl` value from the output.
+
+## Procedure: enable HTTPS (recommended)
+
+1. Request or import a certificate in ACM (AWS Certificate Manager) for your domain, in the same region as the stack.
+2. Deploy with the certificate ARN (Amazon Resource Name):
+
+   ```bash
+   npx aws-cdk@2 deploy -c certificateArn=arn:aws:acm:<region>:<account>:certificate/<id>
+   ```
+
+3. Create a DNS (Domain Name System) record (CNAME or Route 53 alias) from your domain to the ALB DNS name.
+4. Make sure that `http://` requests get a 301 redirect to `https://`.
 
 ## Procedure: test high availability
 
@@ -155,9 +169,8 @@ To decrease cost for a lab: set `natGateways(1)` in `HaWebStack.java`. This make
 
 ## Production changes (recommended)
 
-1. Add an ACM (AWS Certificate Manager) certificate and an HTTPS (443) listener. Redirect port 80 to 443.
-2. Add Route 53 DNS (Domain Name System) record (alias) to the ALB.
-3. Add AWS WAF (Web Application Firewall) to the ALB.
-4. Enable ALB access logs to S3 (Simple Storage Service).
-5. Add CloudWatch alarms for `UnHealthyHostCount` and `HTTPCode_Target_5XX_Count`.
-6. Use 3 AZs for higher availability.
+1. Enable HTTPS (see the procedure above).
+2. Add AWS WAF (Web Application Firewall) to the ALB.
+3. Enable ALB access logs to S3 (Simple Storage Service).
+4. Add CloudWatch alarms for `UnHealthyHostCount` and `HTTPCode_Target_5XX_Count`.
+5. Use 3 AZs for higher availability.
