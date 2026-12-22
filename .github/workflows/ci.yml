@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Maven Central sometimes answers 429 (Too Many Requests). Maven gives up after 3 retries (30 s); 8 retries wait up to 3 minutes.
+  MAVEN_ARGS: -Daether.connector.http.retryHandler.count=8
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -18,7 +22,12 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-          cache: maven
+      - name: Cache Maven downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-${{ runner.os }}-   # after a pom.xml change, start from the last cache
 
       - name: Build and test app
         run: mvn -B -f app/pom.xml verify
